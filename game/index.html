@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sunset Kart GP</title>
+<style>
+  body { margin:0; background:#1b1035; color:#fff; font-family:Verdana,Arial,sans-serif; text-align:center; }
+  h1 { margin:10px 0 4px; font-size:34px; letter-spacing:2px; color:#ffd23f; }
+  #hud { font-size:24px; font-weight:bold; margin:6px 0; }
+  canvas { background:#2e8b57; border:6px solid #ffd23f; border-radius:12px; }
+  p { font-size:16px; margin:8px; }
+</style>
+</head>
+<body>
+<h1>SUNSET KART GP</h1>
+<div id="hud">LAP 1/3 &nbsp; POS 8/8 &nbsp; TIME 0.0</div>
+<canvas id="cv" width="960" height="540"></canvas>
+<p>Drive: Arrow keys / WASD &nbsp; Drift: SHIFT &nbsp; Use item: SPACE</p>
+<script>
+"use strict";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const W = 960, H = 540;
+// Track: rounded-rectangle loop defined by centerline points
+const CX = W/2, CY = H/2, RX = 360, RY = 190, ROAD = 92;
+function centerAt(t) { return { x: CX + RX*Math.cos(t), y: CY + RY*Math.sin(t) }; }
+function drawTrack() {
+  ctx.fillStyle = "#2e8b57"; ctx.fillRect(0,0,W,H);
+  // grass stripes
+  ctx.fillStyle = "#35a065";
+  for (let i=0;i<12;i++) if (i%2===0) ctx.fillRect(i*80,0,80,H);
+  // road
+  ctx.beginPath();
+  for (let i=0;i<=120;i++){ const p=centerAt(i/120*Math.PI*2); i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y); }
+  ctx.closePath(); ctx.strokeStyle="#3a3a44"; ctx.lineWidth=ROAD; ctx.stroke();
+  ctx.strokeStyle="#ffffff"; ctx.lineWidth=4; ctx.setLineDash([22,18]); ctx.stroke(); ctx.setLineDash([]);
+  // start/finish line at t = PI/2 (bottom)
+  const s = centerAt(Math.PI/2);
+  for (let r=0;r<4;r++) for (let c=0;c<8;c++){
+    ctx.fillStyle = (r+c)%2 ? "#000" : "#fff";
+    ctx.fillRect(s.x-ROAD/2+c*(ROAD/8), s.y-10+r*5, ROAD/8, 5);
+  }
+  ctx.fillStyle="#ffd23f"; ctx.font="bold 26px Verdana"; ctx.textAlign="center";
+  ctx.fillText("START / FINISH", s.x, s.y+52);
+  // trees + grandstand for a lively screenshot
+  const trees = [[70,60],[150,40],[820,55],[900,120],[60,470],[120,505],[880,480],[800,505],[480,60],[480,492]];
+  for (const [tx,ty] of trees) {
+    ctx.fillStyle="#6b4226"; ctx.fillRect(tx-3,ty,6,14);
+    ctx.fillStyle="#1e6b3a"; ctx.beginPath(); ctx.arc(tx,ty-8,17,0,7); ctx.fill();
+    ctx.fillStyle="#2e9e57"; ctx.beginPath(); ctx.arc(tx-6,ty-14,11,0,7); ctx.fill();
+  }
+  ctx.fillStyle="#5b3a8e"; ctx.fillRect(370,8,220,34);
+  ctx.fillStyle="#ffd23f"; ctx.font="bold 19px Verdana";
+  ctx.fillText("★ SUNSET GRANDSTAND ★", 480, 31);
+}
+const COLORS = ["#e63946","#457b9d","#2a9d8f","#f4a261","#9b5de5","#00bbf9","#fee440","#ef476f"];
+const NAMES  = ["YOU","BLU","TEAL","TANG","VIO","SKY","LEMON","ROSE"];
+function makeKart(i) {
+  // starting grid: two columns behind the start line (t = PI/2)
+  const row = Math.floor(i/2), col = i%2;
+  return { i, t: Math.PI/2 - 0.06 - row*0.055, lane: col ? 20 : -20,
+           speed: 0, lap: 1, prog: 0, item: null,
+           skill: 0.86 + (i%5)*0.045, wob: Math.random()*6.28 };
+}
+const karts = NAMES.map((_,i)=>makeKart(i));
+const player = karts[0];
+// Item boxes around the loop; pickup grants BOOST, BANANA or STAR
+const ITEMS = ["BOOST","BANANA","STAR"];
+const boxes = [0.3,1.35,2.4,3.45,4.5,5.55].map(t => ({ t, lane: (Math.round(t*10)%3-1)*22, cool: 0 }));
+const bananas = [];
+function drawBoxes() {
+  for (const b of boxes) {
+    if (b.cool > 0) continue;
+    const p = centerAt(b.t), nx = Math.cos(b.t), ny = Math.sin(b.t);
+    const x = p.x+nx*b.lane, y = p.y+ny*b.lane;
+    ctx.fillStyle = "#ffd23f"; ctx.fillRect(x-13,y-13,26,26);
+    ctx.strokeStyle = "#b8860b"; ctx.lineWidth = 3; ctx.strokeRect(x-13,y-13,26,26);
+    ctx.fillStyle = "#7a4d00"; ctx.font = "bold 20px Verdana"; ctx.textAlign = "center";
+    ctx.fillText("?", x, y+7);
+  }
+  for (const bn of bananas) {
+    const p = centerAt(bn.t), nx = Math.cos(bn.t), ny = Math.sin(bn.t);
+    ctx.font = "22px Verdana"; ctx.textAlign = "center";
+    ctx.fillText("🍌", p.x+nx*bn.lane, p.y+ny*bn.lane+8);
+  }
+}
+function near(a, b, span) {
+  let d = Math.abs(a-b) % (Math.PI*2);
+  return Math.min(d, Math.PI*2-d) < span;
+}
+const keys = {};
+addEventListener("keydown", e => { keys[e.key.toLowerCase()] = true; });
+addEventListener("keyup",   e => { keys[e.key.toLowerCase()] = false; });
+function drawKart(x, y, ang, color, label) {
+  ctx.save(); ctx.translate(x,y); ctx.rotate(ang);
+  ctx.fillStyle="#111";
+  [[-14,-13],[8,-13],[-14,7],[8,7]].forEach(w=>ctx.fillRect(w[0],w[1],10,7));
+  ctx.fillStyle=color; ctx.fillRect(-16,-11,34,22);
+  ctx.fillStyle="#fff"; ctx.fillRect(-4,-8,12,16);
+  ctx.fillStyle="#222"; ctx.beginPath(); ctx.arc(2,0,6,0,7); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle="#fff"; ctx.font="bold 14px Verdana"; ctx.textAlign="center";
+  ctx.fillText(label, x, y-20);
+}
+let last = performance.now(), raceTime = 0, finished = 0;
+function frame(now) {
+  const dt = Math.min(0.05,(now-last)/1000); last = now; raceTime += dt;
+  const up = keys["arrowup"]||keys["w"], down = keys["arrowdown"]||keys["s"];
+  const left = keys["arrowleft"]||keys["a"], right = keys["arrowright"]||keys["d"];
+  if (up) player.speed = Math.min(1.15, player.speed + dt*0.9);
+  else if (down) player.speed = Math.max(0, player.speed - dt*1.4);
+  else player.speed = Math.max(0, player.speed - dt*0.25);
+  if (left)  player.lane = Math.max(-34, player.lane - dt*90);
+  if (right) player.lane = Math.min( 34, player.lane + dt*90);
+  // item pickup + use
+  for (const b of boxes) {
+    b.cool = Math.max(0, b.cool - dt);
+    if (b.cool === 0 && !player.item && near(player.t, b.t, 0.045) && Math.abs(player.lane-b.lane) < 26) {
+      player.item = ITEMS[Math.floor(Math.random()*3)]; b.cool = 6;
+    }
+  }
+  if (keys[" "] && player.item) {
+    if (player.item === "BOOST") player.boost = 1.6;
+    if (player.item === "STAR")  player.star = 4;
+    if (player.item === "BANANA") bananas.push({ t: player.t - 0.05, lane: player.lane });
+    player.item = null;
+  }
+  player.boost = Math.max(0, (player.boost||0) - dt);
+  player.star  = Math.max(0, (player.star||0) - dt);
+  player.spin  = Math.max(0, (player.spin||0) - dt);
+  if (player.boost > 0) player.speed = 1.5;
+  if (player.spin > 0)  player.speed = Math.min(player.speed, 0.15);
+  for (let i=bananas.length-1;i>=0;i--) {
+    if (player.star === 0 && near(player.t, bananas[i].t, 0.04) && Math.abs(player.lane-bananas[i].lane) < 22) {
+      player.spin = 1.1; bananas.splice(i,1);
+    }
+  }
+  // drift: hold SHIFT while steering to charge, release for a mini-boost
+  const drifting = keys["shift"] && (left || right) && player.speed > 0.5;
+  if (drifting) player.driftCharge = Math.min(1.4, (player.driftCharge||0) + dt);
+  else if (player.driftCharge > 0.45) { player.boost = Math.max(player.boost||0, 0.7); player.driftCharge = 0; }
+  else player.driftCharge = 0;
+  const prev = player.t;
+  player.t += player.speed * dt * 0.55;
+  if (prev < Math.PI*2.5 && player.t >= Math.PI*2.5) { player.t -= Math.PI*2; player.lap++; }
+  if (player.lap > 3 && !finished) {
+    finished = 1 + karts.filter(k => k !== player && k.prog > player.prog).length;
+  }
+  // AI rivals cruise the loop with individual pace and lane wobble
+  for (const k of karts) {
+    if (k === player) continue;
+    k.speed = Math.min(k.skill, k.speed + dt*0.7);
+    k.wob += dt*0.7;
+    k.lane = Math.sin(k.wob) * 26;
+    const kp = k.t;
+    k.t += k.speed * dt * 0.55;
+    if (kp < Math.PI*2.5 && k.t >= Math.PI*2.5) { k.t -= Math.PI*2; k.lap++; }
+  }
+  for (const k of karts) k.prog = (k.lap-1)*Math.PI*2 + (k.t - Math.PI/2 + Math.PI*2) % (Math.PI*2);
+  const pos = 1 + karts.filter(k => k !== player && k.prog > player.prog).length;
+  drawTrack();
+  drawBoxes();
+  for (const k of karts) {
+    const p = centerAt(k.t);
+    const nx = Math.cos(k.t), ny = Math.sin(k.t);
+    const spinAng = (k === player && player.spin > 0) ? raceTime*14 : 0;
+    if (k === player && player.star > 0) {
+      ctx.fillStyle = "rgba(255,230,80,0.55)";
+      ctx.beginPath(); ctx.arc(p.x+nx*k.lane, p.y+ny*k.lane, 30, 0, 7); ctx.fill();
+    }
+    drawKart(p.x+nx*k.lane, p.y+ny*k.lane, k.t+Math.PI/2+spinAng, COLORS[k.i], NAMES[k.i]);
+  }
+  document.getElementById("hud").textContent =
+    "LAP " + Math.min(player.lap,3) + "/3   POS " + pos + "/8   ITEM " +
+    (player.item || "---") + "   TIME " + raceTime.toFixed(1);
+  if (finished) {
+    ctx.fillStyle = "rgba(10,5,30,0.72)"; ctx.fillRect(0,0,W,H);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffd23f"; ctx.font = "bold 72px Verdana";
+    ctx.fillText(finished === 1 ? "🏆 YOU WIN!" : "FINISH P" + finished, W/2, H/2 - 20);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 30px Verdana";
+    ctx.fillText("3 laps in " + raceTime.toFixed(1) + "s — press R to race again", W/2, H/2 + 40);
+    if (keys["r"]) location.reload();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
